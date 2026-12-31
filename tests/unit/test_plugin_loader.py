@@ -326,3 +326,58 @@ class ReloadContract(ContractBase):
         loader.load_file("reload_plugin.py")
 
     assert sys.modules.get(module_name) is original_module
+
+
+def test_failed_plugin_extraction_removes_module_registrations(
+    tmp_path: Path,
+) -> None:
+    """A rejected plugin must not remain in either module registry."""
+    plugin_file = tmp_path / "rejected_plugin.py"
+    plugin_file.write_text(
+        "class PlainObject:\n    pass\n",
+        encoding="utf-8",
+    )
+
+    loader = PluginLoader(project_root=tmp_path)
+    source_key = str(plugin_file.resolve())
+    before = _plugin_module_entries()
+
+    with pytest.raises(
+        PluginLoadError,
+        match="No valid concrete BaseContract subclasses",
+    ):
+        loader.load_file("rejected_plugin.py")
+
+    after = _plugin_module_entries()
+
+    assert before == after
+    assert source_key not in loader._loaded_modules
+
+
+def test_load_target_propagates_fallback_plugin_load_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fallback must propagate its actual PluginLoadError."""
+    module_name = f"fallback_target_{tmp_path.name.replace('-', '_')}"
+
+    plugin_file = tmp_path / f"{module_name}.py"
+    plugin_file.write_text(
+        """from buttress.contracts.base import BaseContract
+
+class IncompleteContract(BaseContract):
+    contract_type = "incomplete"
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop(module_name, None)
+
+    loader = PluginLoader()
+
+    try:
+        with pytest.raises(PluginLoadError, match="is abstract"):
+            loader.load_target(f"{module_name}.IncompleteContract")
+    finally:
+        sys.modules.pop(module_name, None)
