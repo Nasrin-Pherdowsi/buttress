@@ -421,11 +421,16 @@ class PluginLoader:
             return self.load_module(specifier, target_class=target_class)
 
         # A dotted target may be either a module or module.ClassName.
-        # Propagate the fallback error instead of swallowing it.
+        # Only fall back when the target module path itself was not found, and
+        # propagate the fallback error instead of swallowing it.
         try:
             return self.load_module(specifier)
-        except PluginLoadError:
-            if "." in specifier:
+        except PluginLoadError as exc:
+            if (
+                "." in specifier
+                and isinstance(exc.__cause__, ModuleNotFoundError)
+                and exc.__cause__.name == specifier
+            ):
                 mod_part, cls_part = specifier.rsplit(".", 1)
                 return self.load_module(mod_part, target_class=cls_part)
             raise

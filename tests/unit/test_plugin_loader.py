@@ -381,3 +381,67 @@ class IncompleteContract(BaseContract):
             loader.load_target(f"{module_name}.IncompleteContract")
     finally:
         sys.modules.pop(module_name, None)
+
+
+def test_failed_plugin_reload_extraction_restores_previous_registrations(
+    tmp_path: Path,
+) -> None:
+    """Reloading a valid plugin into an invalid one must restore prior module entries."""
+    plugin_file = tmp_path / "reload_extract_plugin.py"
+    plugin_file.write_text(
+        """from buttress.contracts.base import ContractBase
+
+class ReloadExtractContract(ContractBase):
+    contract_type = "reload_extract_rule"
+    def evaluate(self, graph, context=None):
+        return self.create_result(passed=True)
+""",
+        encoding="utf-8",
+    )
+
+    registry = ContractRegistry(discover_entrypoints=False)
+    loader = PluginLoader(registry=registry, project_root=tmp_path)
+    source_key = str(plugin_file.resolve())
+    loader.load_file("reload_extract_plugin.py")
+
+    module_name, original_module = next(
+        (name, mod)
+        for name, mod in sys.modules.items()
+        if name.startswith("_buttress_plugin_reload_extract_plugin_")
+    )
+    assert loader._loaded_modules.get(source_key) is original_module
+
+    plugin_file.write_text("class PlainObject:\n    pass\n", encoding="utf-8")
+    with pytest.raises(PluginLoadError, match="No valid concrete BaseContract subclasses"):
+        loader.load_file("reload_extract_plugin.py")
+
+    assert sys.modules.get(module_name) is original_module
+    assert loader._loaded_modules.get(source_key) is original_module
+
+
+def test_load_target_preserves_submodule_failure_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real submodule that fails to load must keep its own error instead of falling back to the package."""
+    pkg_name = f"plugin_pkg_{tmp_path.name.replace('-', '_')}"
+    pkg_dir = tmp_path / pkg_name
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "broken_dep.py").write_text(
+        "import nonexistent_dep_for_267\n",
+        encoding="utf-8",
+    )
+    (pkg_dir / "no_contracts.py").write_text("MARKER = 1\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    loader = PluginLoader()
+    try:
+        with pytest.raises(PluginLoadError, match="nonexistent_dep_for_267"):
+            loader.load_target(f"{pkg_name}.broken_dep")
+        with pytest.raises(PluginLoadError, match="No valid concrete BaseContract subclasses"):
+            loader.load_target(f"{pkg_name}.no_contracts")
+    finally:
+        for name in list(sys.modules):
+            if name == pkg_name or name.startswith(f"{pkg_name}."):
+                sys.modules.pop(name, None)
